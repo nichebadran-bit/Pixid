@@ -1,0 +1,240 @@
+name: Build Pixid APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Create project
+        run: flutter create --platforms=android pixid
+      - name: Write app files
+        run: |
+          cat > pixid/pubspec.yaml <<'PUBSPEC_END'
+          name: pixid
+          description: Pixid video enhancer
+          publish_to: none
+          version: 0.1.0+1
+          
+          environment:
+            sdk: ">=3.4.0 <4.0.0"
+          
+          dependencies:
+            flutter:
+              sdk: flutter
+            ffmpeg_kit_flutter_new: ^4.5.0
+            image_picker: ^1.1.2
+            path_provider: ^2.1.4
+            gal: ^2.3.0
+          
+          flutter:
+            uses-material-design: true
+          PUBSPEC_END
+          cat > pixid/lib/main.dart <<'DART_END'
+          import 'dart:io';
+          import 'package:flutter/material.dart';
+          import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
+          import 'package:ffmpeg_kit_flutter_new/ffprobe_kit.dart';
+          import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+          import 'package:gal/gal.dart';
+          import 'package:image_picker/image_picker.dart';
+          import 'package:path_provider/path_provider.dart';
+          
+          void main() => runApp(const PixidApp());
+          
+          class PixidApp extends StatelessWidget {
+            const PixidApp({super.key});
+            @override
+            Widget build(BuildContext context) => MaterialApp(
+                  title: 'Pixid',
+                  debugShowCheckedModeBanner: false,
+                  theme: ThemeData(
+                    colorScheme: ColorScheme.fromSeed(
+                      seedColor: const Color(0xFF5B3DF5),
+                      brightness: Brightness.dark,
+                    ),
+                  ),
+                  home: const Directionality(
+                    textDirection: TextDirection.rtl,
+                    child: HomePage(),
+                  ),
+                );
+          }
+          
+          class HomePage extends StatefulWidget {
+            const HomePage({super.key});
+            @override
+            State<HomePage> createState() => _HomePageState();
+          }
+          
+          class _HomePageState extends State<HomePage> {
+            String? input;
+            bool studio = false;
+            bool smooth = false;
+            bool busy = false;
+            double progress = 0;
+            String status = 'اختر مقطع عشان نبدأ';
+          
+            Future<void> pick() async {
+              final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
+              if (file == null) return;
+              setState(() {
+                input = file.path;
+                status = 'المقطع جاهز';
+              });
+            }
+          
+            List<String> buildArgs(String out) {
+              final long = studio ? 3840 : 1920;
+              final short = studio ? 2160 : 1080;
+              final fps = studio ? 120 : 60;
+              final filters = [
+                // توليد فريمات جديدة قبل التكبير أسرع بكثير
+                smooth ? 'minterpolate=fps=$fps:mi_mode=mci' : 'fps=$fps',
+                "scale=w='if(gt(iw,ih),$long,$short)':h='if(gt(iw,ih),$short,$long)'"
+                    ':force_original_aspect_ratio=decrease'
+                    ':force_divisible_by=2:flags=lanczos',
+                'unsharp=5:5:0.5',
+              ].join(',');
+          
+              return [
+                '-y', '-i', input!,
+                '-vf', filters,
+                '-c:v', 'libx264', '-preset', 'veryfast',
+                '-crf', '18',
+                '-maxrate', studio ? '60M' : '20M',
+                '-bufsize', studio ? '120M' : '40M',
+                '-pix_fmt', 'yuv420p',
+                '-c:a', 'aac', '-b:a', '192k',
+                '-movflags', '+faststart',
+                out,
+              ];
+            }
+          
+            Future<void> convert() async {
+              setState(() {
+                busy = true;
+                progress = 0;
+                status = 'جاري المعالجة، خل التطبيق مفتوح';
+              });
+          
+              try {
+                final info = await FFprobeKit.getMediaInformation(input!);
+                final seconds = double.tryParse(
+                        info.getMediaInformation()?.getDuration() ?? '') ??
+                    0;
+                final dir = await getTemporaryDirectory();
+                final out =
+                    '${dir.path}/pixid_${DateTime.now().millisecondsSinceEpoch}.mp4';
+          
+                await FFmpegKit.executeWithArgumentsAsync(
+                  buildArgs(out),
+                  (session) async {
+                    final code = await session.getReturnCode();
+                    var message = 'ما نجح التحويل، جرّب مقطع أقصر';
+                    if (ReturnCode.isSuccess(code)) {
+                      try {
+                        await Gal.putVideo(out, album: 'Pixid');
+                        message = 'انحفظ في الاستديو';
+                      } catch (_) {
+                        message = 'تعذر الحفظ، فعّل صلاحية الصور';
+                      }
+                    } else if (ReturnCode.isCancel(code)) {
+                      message = 'تم الإلغاء';
+                    }
+                    final f = File(out);
+                    if (await f.exists()) await f.delete();
+                    if (mounted) {
+                      setState(() {
+                        busy = false;
+                        status = message;
+                      });
+                    }
+                  },
+                  null,
+                  (stats) {
+                    if (mounted && seconds > 0) {
+                      setState(() =>
+                          progress = (stats.getTime() / (seconds * 1000)).clamp(0, 1));
+                    }
+                  },
+                );
+              } catch (_) {
+                setState(() {
+                  busy = false;
+                  status = 'ما قدرت أقرأ المقطع';
+                });
+              }
+            }
+          
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                appBar: AppBar(title: const Text('Pixid')),
+                body: SafeArea(
+                  child: ListView(
+                    padding: const EdgeInsets.all(20),
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: busy ? null : pick,
+                        icon: const Icon(Icons.video_library),
+                        label: Text(input == null ? 'اختيار مقطع' : 'تغيير المقطع'),
+                      ),
+                      const SizedBox(height: 20),
+                      SegmentedButton<bool>(
+                        segments: const [
+                          ButtonSegment(value: false, label: Text('تيك توك 1080p60')),
+                          ButtonSegment(value: true, label: Text('استديو 4K120')),
+                        ],
+                        selected: {studio},
+                        onSelectionChanged:
+                            busy ? null : (v) => setState(() => studio = v.first),
+                      ),
+                      SwitchListTile(
+                        title: const Text('حركة أنعم'),
+                        subtitle: const Text('يولّد فريمات جديدة، وأبطأ بكثير'),
+                        value: smooth,
+                        onChanged: busy ? null : (v) => setState(() => smooth = v),
+                      ),
+                      const SizedBox(height: 20),
+                      FilledButton(
+                        onPressed: input == null || busy ? null : convert,
+                        child: const Text('تحويل وحفظ'),
+                      ),
+                      const SizedBox(height: 20),
+                      if (busy) ...[
+                        LinearProgressIndicator(value: progress),
+                        TextButton(
+                          onPressed: () => FFmpegKit.cancel(),
+                          child: const Text('إلغاء'),
+                        ),
+                      ],
+                      Text(status, textAlign: TextAlign.center),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+          DART_END
+          rm -rf pixid/test
+      - name: Android settings
+        working-directory: pixid
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's|<application|<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n    <application android:requestLegacyExternalStorage="true"|' $M
+          sed -i -E 's/minSdk(Version)?( *=)? *flutter.minSdkVersion/minSdk = 24/' android/app/build.gradle*
+      - name: Build
+        working-directory: pixid
+        run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pixid-apk
+          path: pixid/build/app/outputs/flutter-apk/app-release.apk
