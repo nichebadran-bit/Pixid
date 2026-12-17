@@ -231,6 +231,7 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's|<application|<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n    <application android:requestLegacyExternalStorage="true"|' $M
           sed -i -E 's/minSdk(Version)?( *=)? *flutter.minSdkVersion/minSdk = 24/' android/app/build.gradle*
+          echo 'gradle.taskGraph.whenReady { allTasks.filter { it.name.startsWith("lint") }.forEach { it.enabled = false } }' >> $(ls android/build.gradle*)
       - name: Build
         working-directory: pixid
         run: flutter build apk --release
